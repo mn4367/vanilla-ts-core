@@ -1223,6 +1223,8 @@ export interface IElementWithChildrenComponent<T extends HTMLElementWithChildren
      *   some components also allow adding flow content (e.g. `<div>`) and in such cases
      *   `Phrase | Phrases` would not fit as a return type. _Currently all implementing classes
      *   throw an error if `Phrase` is accessed as a getter!_
+     * - If the length of `phrase` is `0` or `phrase` is `undefined` then every child component must
+     *   be disposed of and removed (for example with `clear()`). The component is then empty.
      * - If the length of `phrase` is greater than `1` then for any element of `phrase` that is of
      *   type `string`, an instance of a class that implements `INodeComponent<Text>` must be
      *   created with this string, so even pure text elements of `Children` are 'real' components.
@@ -1249,9 +1251,12 @@ export interface IElementWithChildrenComponent<T extends HTMLElementWithChildren
      * span.Phrase = ["Hello ", new Em("world"), "!"];
      * // Setting a dedicated single `Text` _component_ is also possible (instead of `string`).
      * span.Phrase = new Text("Hello world!");
+     * // The following two lines remove all children and any `textContent`.
+     * span.Phrase = [];
+     * span.Phrase = undefined;
      * ```
      */
-    set Phrase(phrase: Phrase | Phrases);
+    set Phrase(phrase: Phrase | Phrases | undefined);
     get Phrase(): never; // eslint-disable-line jsdoc/require-jsdoc
 
     /**
@@ -1261,7 +1266,7 @@ export interface IElementWithChildrenComponent<T extends HTMLElementWithChildren
      * must therefore manage/clear/dispose of the removed components themselves!
      * @see {@link Phrase}
      */
-    set Rephrase(phrase: Phrase | Phrases);
+    set Rephrase(phrase: Phrase | Phrases | undefined);
     get Rephrase(): never; // eslint-disable-line jsdoc/require-jsdoc
 
     /**
@@ -1274,6 +1279,9 @@ export interface IElementWithChildrenComponent<T extends HTMLElementWithChildren
      * - __Setting phrasing content must remove _and dispose of(!)_ all current children of the
      *   component and append the new phrasing content.__
      * - __Setting phrasing content with `Phrase` is therefore always a destroying operation!__
+     * - If the length of `phrase` is `0` or `phrase` is `undefined`/omitted then every child
+     *   component must be disposed of and removed (for example with `clear()`). The component is
+     *   then empty.
      * - If the length of `phrase` is greater than `1` then for any element of `phrase` that is of
      *   type `string`, an instance of a class that implements `INodeComponent<Text>` must be
      *   created with this string, so even pure text elements of `Children` are 'real' components.
@@ -1306,6 +1314,9 @@ export interface IElementWithChildrenComponent<T extends HTMLElementWithChildren
      * // The initial `textContent` 'Foo' is replaced with components build from the given
      * // parameters (`INodeComponent<Text>`/`Em`).
      * const span = new Span("Foo").phrase("Hello ", new Em("world"), "!");
+     * // The following two lines remove all children and any `textContent`.
+     * const span = new Span("Hello ", new Em("world"), "!").phrase();
+     * const span = new Span("Hello ", new Em("world"), "!").phrase(undefined);
      * ```
      */
     phrase(...phrase: Phrases): this;

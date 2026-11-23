@@ -520,6 +520,17 @@ export abstract class ANodeComponent<T extends Node, EventMap extends EventMapVo
 }
 
 /**
+ * 'Private' helper class for creating DOM text node components without relying on a similar
+ * component available elsewhere (e.g. `Text` class exported from `@vanilla-ts/dom/Text.ts`).
+ */
+class Text<EventMap extends EventMapVoid = DefaultEventMap> extends ANodeComponent<globalThis.Text, EventMap> {
+    constructor(text?: string) { // eslint-disable-line jsdoc/require-jsdoc
+        super();
+        this._dom = document.createTextNode(text ?? "");
+    }
+}
+
+/**
  * Implementation of `IGlobalDOMAttributes<T>`. Currently these attributes are added as mixins to
  * `AElementComponent` to avoid getting that class really big.
  * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Global_attributes
@@ -1146,7 +1157,7 @@ export abstract class AElementComponent<T extends (HTMLElementWithChildren | HTM
                 this.prevStyleDisplay = this._dom.style.display;
                 this._dom.style.display = "none";
                 // Setting `data-invisible` is unbearably slow in WebKit? Therefore it's prefixed
-                // with `c-`.
+                // with `c-` (`c` for "component").
                 this._dom.setAttribute("data-c-invisible", "");
                 this._dom.setAttribute("aria-hidden", "true");
             }
@@ -1768,20 +1779,7 @@ export interface IChildrenMixin<Child extends INodeComponent<Node> = INodeCompon
  * Abstract base implementation of a component, *that does allow* adding child components.
  */
 export abstract class AElementComponentWithChildren<T extends HTMLElementWithChildren, Child extends INodeComponent<Node> = INodeComponent<Node>, EventMap extends EventMapVoid = DefaultEventMap> extends AElementComponent<T, EventMap> implements IElementWithChildrenComponent<T, Child, EventMap> { // eslint-disable-line @typescript-eslint/no-unsafe-declaration-merging
-    /**
-     * Inner helper class for creating DOM text node components without relying on a similar
-     * component available elsewhere (e.g. `Text` class exported from `@vanilla-ts/dom/Text.ts`).
-     */
-    static #DOMTextNode_: Constructor<INodeComponent<globalThis.Text>>;
-
     static {
-        AElementComponentWithChildren.#DOMTextNode_ = class Text extends ANodeComponent<globalThis.Text> { // eslint-disable-line jsdoc/require-jsdoc
-            constructor(text: string) { // eslint-disable-line jsdoc/require-jsdoc
-                super();
-                this._dom = document.createTextNode(text);
-            }
-        };
-
         /** Mixin the IChildren implementation (which has to target `this._dom`). */
         mixin(false, AElementComponentWithChildren, AChildren);
     }
@@ -1851,18 +1849,22 @@ export abstract class AElementComponentWithChildren<T extends HTMLElementWithChi
         throw new Error("'Phrase' is a writeonly property.");
     }
     /** @inheritdoc */
-    public set Phrase(phrase: Phrase | Phrases) {
+    public set Phrase(phrase: Phrase | Phrases | undefined) {
         Array.isArray(phrase)
             ? this.phrase(...phrase)
-            : this.phrase(phrase);
+            : phrase === undefined
+                ? this.phrase()
+                : this.phrase(phrase);
     }
 
     /** @inheritdoc */
     public phrase(...phrase: Phrases): this {
         this.clear();
-        phrase.length === 1 && typeof phrase[0] === "string"
-            ? this._dom.textContent = phrase[0]
-            : this.append(...phrase.map(e => <Child><unknown>(typeof e === "string" ? new AElementComponentWithChildren.#DOMTextNode_(e) : e)));
+        phrase.length === 0 // eslint-disable-line @typescript-eslint/no-unused-expressions
+            ? undefined
+            : phrase.length === 1 && typeof phrase[0] === "string"
+                ? this._dom.textContent = phrase[0]
+                : this.append(...phrase.map(e => <Child><unknown>(typeof e === "string" ? new Text(e) : e)));
         return this;
     }
 
@@ -1871,10 +1873,12 @@ export abstract class AElementComponentWithChildren<T extends HTMLElementWithChi
         throw new Error("'Rephrase' is a writeonly property.");
     }
     /** @inheritdoc */
-    public set Rephrase(phrase: Phrase | Phrases) {
+    public set Rephrase(phrase: Phrase | Phrases | undefined) {
         Array.isArray(phrase)
-            ? this.rephrase(...phrase)
-            : this.rephrase(phrase);
+            ? this.phrase(...phrase)
+            : phrase === undefined
+                ? this.rephrase()
+                : this.rephrase(phrase);
     }
 
     /** @inheritdoc */
@@ -2373,22 +2377,9 @@ export abstract class AComponentFactory<T extends IComponent> implements ICompon
  * ```
  */
 export class AEventBus<EventMap extends Record<keyof EventMap, AnyType>> implements IEventBus<EventMap> {
-    protected static busElementClass: Constructor<INodeComponent<Text>>;
     protected static busRegistry = new Map<string, AEventBus<AnyObject>>();
 
-    static {
-        /**
-         * Private class for a `Text` component which handles custom events.
-         */
-        AEventBus.busElementClass = class BusElement<EventMap extends Record<keyof EventMap, AnyType>> extends ANodeComponent<Text, EventMap> {
-            constructor(name: string) { // eslint-disable-line jsdoc/require-jsdoc
-                super();
-                this._dom = document.createTextNode(name + "-EventBus");
-            }
-        };
-    }
-
-    protected bus: INodeComponent<Text, EventMap>;
+    protected bus: INodeComponent<globalThis.Text, EventMap>;
     protected name: string;
     protected wrappedListeners: [(data: AnyType, event: EventBusEvent) => AnyType, (data: AnyType) => AnyType][] = [];
 
@@ -2402,7 +2393,7 @@ export class AEventBus<EventMap extends Record<keyof EventMap, AnyType>> impleme
             throw new Error(`AEventBus: an event bus with the name '${name}' already exists.`);
         }
         this.name = name;
-        this.bus = <INodeComponent<Text, EventMap>><unknown>new AEventBus.busElementClass(name);
+        this.bus = new Text<EventMap>(name + "-EventBus");
         AEventBus.busRegistry.set(this.name, this);
     }
 

@@ -130,8 +130,10 @@ export type HTMLElementWithPhrasingContent = HTMLElementTagNameMap[HTMLElementWi
  * example, a `Section` component (from `@vanilla-ts/dom`) in cases where a component of type
  * `PhrasingContent` is expected. There are also overlaps between `PhrasingContent` and
  * `FlowContent` components, e.g. `Button`, `Img` etc. since phrasing content is a subset of flow
- * content.
- * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Content_categories#flow_content
+ * content.\
+ * If strict types are needed concrete types like `Em`, `Span`, `Strong` etc. must be used instead
+ * of the generic `PhrasingContent`.
+ * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Content_categories#phrasing_content
  */
 export type PhrasingContent = INodeComponent<HTMLElementWithPhrasingContent | Text | Comment>;
 
@@ -180,7 +182,9 @@ export type HTMLElementWithFlowContent = HTMLElementTagNameMap[HTMLElementWithFl
  * Type of content for elements with flow content.
  *
  * __Important note:__ This data type is more of a rough guide or hint than a precise type
- * specification. It basically says that any component qualifies as flow content.
+ * specification. It basically says that any component qualifies as flow content.\
+ * If strict types are needed concrete types like `Div`, `P`, `Main` etc. must be used instead of
+ * the generic `FlowContent`.
  * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Content_categories#flow_content
  */
 export type FlowContent = INodeComponent<HTMLElementWithFlowContent | Text | Comment>;
@@ -463,7 +467,7 @@ export type InputModeAttrValues = "none" | "text" | "decimal" | "numeric" | "tel
 /**
  * Valid values for the DOM attribute `popover`.
  */
-export type PopoverAttrValues = "auto" | "manual" | null;
+export type PopoverAttrValues = "auto" | "hint" | "manual" | null;
 
 /**
  * Possible values for the ability of an element to be resized.
