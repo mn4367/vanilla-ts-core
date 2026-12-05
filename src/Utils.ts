@@ -572,7 +572,7 @@ export function getIntegersFromRanges(value: string, max: number, start: 0 | 1 =
 /**
  * Return type of the function `getDebouncedFnc`.
  */
-interface IDebounceFunctionReturn<F extends (...args: AnyType) => AnyType> extends Array<IDebouncedFunction<F> | (() => void)> {
+export interface IDebounceFunctionReturn<F extends (...args: AnyType) => AnyType> extends Array<IDebouncedFunction<F> | (() => void)> {
     /** Original function as debounced function. */
     0: (...args: Parameters<F>) => Promise<ReturnType<F>>;
     /** Cancellation of debouncing. */
@@ -586,7 +586,7 @@ interface IDebounceFunctionReturn<F extends (...args: AnyType) => AnyType> exten
 /**
  * Type of the function created with `getDebouncedFnc`.
  */
-interface IDebouncedFunction<F extends (...args: AnyType) => AnyType> {
+export interface IDebouncedFunction<F extends (...args: AnyType) => AnyType> {
     (...args: Parameters<F>): Promise<ReturnType<F>>;
 }
 

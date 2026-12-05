@@ -490,6 +490,46 @@ export enum Orientation {
 }
 
 /**
+ * All possible _initial_ tooltip positions. The comments below always refer to a position relative
+ * to the owner component. All positions denote a _logical_ position, that means that they depend on
+ * the LTR/RTL direction of the owner. `END_START` means, for example, that the tooltip is placed on
+ * the _right_ side of the owner if the current direction is LTR while with an RTL direction the
+ * tooltip would be placed on the owner's _left_ side (top-aligned with in both cases). For the
+ * horizontal positions (`START_...`, `END_...`) the second value means the vertical alignment:
+ * `..._START` means top-aligned, `..._END` means bottom-aligned and `..._CENTER` means vertically
+ * centered. The enum values here are intentionally strings; this is so that the values can be used
+ * as names for CSS marker classes.
+ */
+export enum TooltipPosition {
+    /** Default position, intended to be optically equivalent to `BOTTOM_START`. */
+    DEFAULT = "",
+    /** Above, inline-start aligned. */
+    TOP_START = "tt-top-start",
+    /** Above, horizontally centered. */
+    TOP_CENTER = "tt-top-center",
+    /** Above, inline-end aligned. */
+    TOP_END = "tt-top-end",
+    /** At the end, top-aligned. */
+    END_START = "tt-end-start",
+    /** At the end, vertically centered. */
+    END_CENTER = "tt-end-center",
+    /** At the end, bottom-aligned. */
+    END_END = "tt-end-end",
+    /** Below, inline-end aligned. */
+    BOTTOM_END = "tt-bottom-end",
+    /** Below, horizontally centered. */
+    BOTTOM_CENTER = "tt-bottom-center",
+    /** Below, inline-start aligned. */
+    BOTTOM_START = "tt-bottom-start",
+    /** At the start, bottom-aligned. */
+    START_END = "tt-start-end",
+    /** At the start, vertically centered. */
+    START_CENTER = "tt-start-center",
+    /** At the start, top-aligned. */
+    START_START = "tt-start-start"
+}
+
+/**
  * Names of CSS style properties.
  */
 export type CSSPropertyNames = keyof Omit<

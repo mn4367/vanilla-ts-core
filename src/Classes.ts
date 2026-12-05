@@ -26,7 +26,6 @@ import {
     AnyObject,
     AnyType,
     AutoCapitalizeAttrValues,
-    Constructor,
     ContentEditableAttrValues,
     CSSPropertyNames,
     CSSStyleDeclarations,
@@ -43,9 +42,11 @@ import {
     Phrase,
     Phrases,
     PopoverAttrValues,
-    ResizableValues
+    ResizableValues,
+    TooltipPosition
 } from "./Types.js";
 import {
+    cid,
     mixin,
     mixinDOMProperties,
     toKebabCase
@@ -436,7 +437,7 @@ export abstract class ANodeComponent<T extends Node, EventMap extends EventMapVo
      *   as early as possible.
      * - A component must not remove itself from its parent within `dispose()` since this may lead
      *   lead to problems if a component with child components tries to dispose of its children.
-     * - __Important:__ The expected behaviour of a component with child components is that it also
+     * - __Important:__ The expected behavior of a component with child components is that it also
      *   removes and disposes of all its children when calling `dispose()` on it! Normally this
      *   doesn't have to be implemented for Components that inherit from
      *   `AElementComponentWithChildren` since the implementation of `dispose()` there already does
@@ -915,6 +916,12 @@ export abstract class AGlobalDOMAttributes<T extends HTMLElement, EventMap exten
     }
 }
 
+/** Symbol name for the function that notifies internally on document-connection/-disconnection. */
+const Tooltip_SyncSubTree = Symbol("Tooltip_SyncSubTree");
+
+/** Symbol property key for the DOM element that holds all tooltip elements/components. */
+const Tooltip_Container = Symbol("Tooltip_Container");
+
 /**
  * Abstract base implementation of all HTML element based components.
  * @see {@link IElementComponent}
@@ -928,6 +935,28 @@ export abstract class AElementComponent<T extends (HTMLElementWithChildren | HTM
     /** @see Instance property {@link AElementComponent.DefaultCSSClassName}. */
     public static get DefaultCSSClassName(): string {
         return (<Record<string, AnyType>>this)["__ccn__" + this.name] ?? ((<Record<string, AnyType>>this)["__ccn__" + this.name] = toKebabCase(this.name)); // eslint-disable-line @typescript-eslint/no-unsafe-return
+    }
+
+    /**
+     * Default position used when neither the component nor its CSS specifies a tooltip position.
+     * Changes apply the next time a tooltip opens.
+     */
+    public static DefaultTooltipPosition: TooltipPosition = TooltipPosition.DEFAULT;
+
+    static #tooltipDelays = { Show: 500, Hide: 100 };// eslint-disable-line jsdoc/require-jsdoc
+    /**
+     * Get/set the current default delays in ms before a tooltip is displayed/hidden. `Show`/`Hide`
+     * are set to `0` if assigned a negative value. The getter returns a copy, modifying it does
+     * nothing. The initial default value for `Show` is `500`, for `Hide` it is `100`. The delays
+     * are applied, if tooltips are set on a component instance.
+     */
+    public static get TooltipDelays(): { Show: number; Hide: number; } { // eslint-disable-line jsdoc/require-jsdoc
+        return { ...this.#tooltipDelays };
+    }
+    /** @inheritdoc */
+    public static set TooltipDelays(v: { Show?: number; Hide?: number; }) { // eslint-disable-line jsdoc/require-jsdoc
+        v.Show !== undefined && (this.#tooltipDelays.Show = Math.max(v.Show, 0));
+        v.Hide !== undefined && (this.#tooltipDelays.Hide = Math.max(v.Hide, 0));
     }
 
     /** The internal flag holding the disabled state of the element. */
@@ -947,6 +976,10 @@ export abstract class AElementComponent<T extends (HTMLElementWithChildren | HTM
     protected _hidden = false;
     /** The last state of `this._dom.style.visibility`. */
     protected prevStyleVisibility: string;
+    /** Container for tooltip elements. */
+    protected [Tooltip_Container]?: TooltipContainer;
+    /** The initial preferred position of a tooltip. */
+    protected _tooltipPosition: TooltipPosition = TooltipPosition.DEFAULT;
     /** @inheritdoc */
     public override readonly ComponentType: ComponentType = ComponentType.ELEMENT;
 
@@ -1160,6 +1193,8 @@ export abstract class AElementComponent<T extends (HTMLElementWithChildren | HTM
                 // with `c-` (`c` for "component").
                 this._dom.setAttribute("data-c-invisible", "");
                 this._dom.setAttribute("aria-hidden", "true");
+                this.hideTooltip();
+                TooltipContainer.hideForOwners(this._dom, true);
             }
         }
         return this;
@@ -1185,6 +1220,7 @@ export abstract class AElementComponent<T extends (HTMLElementWithChildren | HTM
                 // it's also prefixed with `c-` (see `visible()`).
                 this._dom.setAttribute("data-c-hidden", "");
                 this._dom.setAttribute("aria-hidden", "true");
+                TooltipContainer.hideForOwners(this._dom, true);
             } else {
                 this._dom.style.visibility = this.prevStyleVisibility;
                 this._dom.removeAttribute("data-c-hidden");
@@ -1243,6 +1279,171 @@ export abstract class AElementComponent<T extends (HTMLElementWithChildren | HTM
         return this;
     }
 
+    /**
+     * Recursively synchronize the current tooltip attachment throughout the known component
+     * sub-tree. This also handles/includes the mixed-in `AChildren` implementation.
+     * @param visited Components already processed during this notification.
+     * @internal
+     */
+    public [Tooltip_SyncSubTree](visited = new Set<object>()): void {
+        if (this.Disposed || visited.has(this)) {
+            return;
+        }
+        visited.add(this);
+        const container = this[Tooltip_Container];
+        if (container) {
+            container.sync();
+            container[Tooltip_SyncSubTree](visited);
+        }
+        /** Children maintained by the `AChildren` mixin (if any). */
+        const children = (this as unknown as { [IChildren_Children]?: INodeComponent<Node>[]; })[IChildren_Children]; // eslint-disable-line jsdoc/require-jsdoc
+        for (const child of children ?? []) {
+            if (child instanceof AElementComponent) {
+                child[Tooltip_SyncSubTree](visited);
+            }
+        }
+    }
+
+    /**
+     * Synchronize tooltip attachments after changing their connection to the DOM (`isConnected`)
+     * without using the `mount` / `unmount` hooks. Components that insert or remove their own DOM
+     * directly also must call `syncTooltipAttachments()` after doing so. Dialogs must also call it
+     * after opening or closing their native dialog element.
+     */
+    protected syncTooltipAttachments(): void {
+        this[Tooltip_SyncSubTree]();
+    }
+
+    /** @inheritdoc */
+    public get TooltipPosition(): TooltipPosition {
+        return this._tooltipPosition;
+    }
+    /** @inheritdoc */
+    public set TooltipPosition(v: TooltipPosition) {
+        this.tooltipPosition(v);
+    }
+
+    /** @inheritdoc */
+    public tooltipPosition(v: TooltipPosition): this {
+        if (v !== this._tooltipPosition) {
+            this._tooltipPosition = v;
+            this[Tooltip_Container]?.position(v);
+        }
+        return this;
+    }
+
+    /** @inheritdoc */
+    public get Tooltip(): Phrases | undefined {
+        return <Phrases>this[Tooltip_Container]?.Children;
+    }
+    /** @inheritdoc */
+    public set Tooltip(tooltip: Phrase | Phrases | undefined) {
+        Array.isArray(tooltip)
+            ? this.tooltip(...tooltip)
+            : tooltip === undefined
+                ? this.tooltip()
+                : this.tooltip(tooltip);
+    }
+
+    /** @inheritdoc */
+    public tooltip(...tooltip: Phrases): this {
+        if (tooltip.length === 0) {
+            const container = this[Tooltip_Container];
+            if (container) {
+                const descriptions = new Set(this.attr("aria-describedby")?.split(/\s+/).filter(Boolean) ?? []);
+                descriptions.delete(container.DOM.id);
+                this.attrib("aria-describedby", descriptions.size > 0 ? [...descriptions].join(" ") : null);
+                container.dispose();
+                this[Tooltip_Container] = undefined;
+            }
+        } else {
+            const container = this[Tooltip_Container] ??= new TooltipContainer(this._dom, this._tooltipPosition)
+                .id(cid())
+                .addClass("__tooltip__")
+                .role("tooltip")
+                .popover("hint");
+            container
+                .clear()
+                .append(
+                    ...tooltip.map(e => typeof e === "string" ? (e !== "" ? new Text(e) : undefined) : e)
+                );
+            const descriptions = new Set(this.attr("aria-describedby")?.split(/\s+/).filter(Boolean) ?? []);
+            descriptions.add(container.DOM.id);
+            this.attrib("aria-describedby", [...descriptions].join(" "));
+            container.sync();
+            container[Tooltip_SyncSubTree]();
+        }
+        return this;
+    }
+
+    /** @inheritdoc */
+    public get TooltipShowing(): boolean {
+        return (this[Tooltip_Container]?.DOM.matches(":popover-open") ?? false) && this.DOM.checkVisibility({ visibilityProperty: true }); // eslint-disable-line jsdoc/require-jsdoc
+    }
+
+    /** @inheritdoc */
+    public get TooltipDelays(): { Show: number; Hide: number; } { // eslint-disable-line jsdoc/require-jsdoc
+        return { ...(this[Tooltip_Container]?.Delays ?? AElementComponent.TooltipDelays) };
+    }
+    /** @inheritdoc */
+    public set TooltipDelays(v: { Show?: number; Hide?: number; }) { // eslint-disable-line jsdoc/require-jsdoc
+        this.tooltipDelays(v);
+    }
+
+    /** @inheritdoc */
+    public tooltipDelays(v: { Show?: number; Hide?: number; }): this { // eslint-disable-line jsdoc/require-jsdoc
+        this[Tooltip_Container]?.delays(v);
+        return this;
+    }
+
+    /**
+     * Returns the current internal tooltip container component or `undefined`, if there are no
+     * tooltips set (i.e. `<instance>.Tooltip.length === 0`). This is supported only for a few use
+     * cases like custom styling of individual tooltip containers, inspecting tooltip children,
+     * removing children with `remove()` (if they have to be reused) or for designing custom
+     * components. Using the container for other purposes is technically possible but not supported,
+     * as this may lead to problems that have not been covered.
+     * @returns The current internal tooltip container component (if any).
+     */
+    public get TooltipContainer(): Readonly<IElementWithChildrenComponent<HTMLElement>> | undefined {
+        return this[Tooltip_Container];
+    }
+
+    /**
+     * Provides access to the current internal tooltip container component or `undefined`, if there
+     * are no tooltips set (i.e. `<instance>.Tooltip.length === 0`). This is supported only for a
+     * few use cases: custom styling of individual tooltip containers and removing tooltip children
+     * with `remove()` (if they absolutely have to be reused). Using the container for any other
+     * purpose is technically possible but not supported, as this may lead to problems that have not
+     * been covered.
+     * @param cb A callback which gets passed the internal tooltip container, if any.
+     * @returns This instance.
+     */
+    public tooltipContainer(cb: (container?: Readonly<IElementWithChildrenComponent<HTMLElement>>) => void): this {
+        cb(this[Tooltip_Container]);
+        return this;
+    }
+
+    /** @inheritdoc */
+    public showTooltip(): this {
+        this[Tooltip_Container]?.show();
+        return this;
+    }
+
+    /** @inheritdoc */
+    public hideTooltip(): this {
+        this[Tooltip_Container]?.hide();
+        return this;
+    }
+
+    /**
+     * Close open tooltips whose owners are in the given DOM subtree.
+     * @param root The root of the subtree to close tooltips in.
+     */
+    protected hideOpenTooltipsIn(root: HTMLElement): void {
+        TooltipContainer.hideForOwners(root, false);
+    }
+
     /** @inheritdoc */
     public focus(options?: FocusOptions): this {
         this.Disabled || this._dom.focus(options);
@@ -1259,12 +1460,25 @@ export abstract class AElementComponent<T extends (HTMLElementWithChildren | HTM
     public override onDidUnmount(): void {
         this._parentDisabled && this.parentDisabled(false);
         super.onDidUnmount();
+        this[Tooltip_SyncSubTree]();
     }
 
     /** @inheritdoc */
     public override onBeforeMount(parent: IElementWithChildrenComponent<HTMLElementWithChildren>): void {
         super.onBeforeMount(parent);
         (parent.Disabled || parent.ParentDisabled) && this.parentDisabled(true);
+    }
+
+    /** @inheritdoc */
+    public override onDidMount(parent: IElementWithChildrenComponent<HTMLElementWithChildren>): void {
+        super.onDidMount(parent);
+        this[Tooltip_SyncSubTree]();
+    }
+
+    /** @inheritdoc */
+    public override dispose(): void {
+        this.tooltip();
+        super.dispose();
     }
 }
 
@@ -1916,6 +2130,458 @@ export abstract class AElementComponentWithChildren<T extends HTMLElementWithChi
 export interface AElementComponentWithChildren<T extends HTMLElementWithChildren, Child extends INodeComponent<Node> = INodeComponent<Node>> extends IChildrenMixin<Child> { } // eslint-disable-line jsdoc/require-jsdoc,@typescript-eslint/no-unused-vars,@typescript-eslint/no-empty-object-type
 
 /**
+ * Implementation of the container which is used internally by `AElementComponent` to host the
+ * components/parts of a tooltip.
+ */
+class TooltipContainer extends AElementComponentWithChildren<HTMLDivElement> {
+    /**
+     * A shared tooltip DOM host for each document or enclosing dialog. This host does not own the
+     * tooltips, it is only used as a container for the tooltips (also containers or components that
+     * are typically based on a `div` element).
+     */
+    static readonly #hosts = new WeakMap<Document | HTMLDialogElement, HTMLDivElement>();
+    /** Managed hosts, including detached hosts which are cached for reuse. */
+    static readonly #hostElements = new WeakSet<Element>();
+    /** Currently open tooltips, grouped by the document of their popover. */
+    static readonly #openByDocument = new WeakMap<Document, Set<TooltipContainer>>();
+    /** Tooltip positions that may be selected through CSS. */
+    static readonly #positions = Object.values(TooltipPosition);
+    /** Positions that explicitly center the tether on the owner. */
+    static readonly #centeredPositions = TooltipContainer.#positions.filter(
+        position => position.endsWith("-center")
+    );
+    #owner: HTMLElement;
+    #position: TooltipPosition;
+    #appliedPosition = TooltipPosition.DEFAULT;
+    readonly #content: HTMLDivElement;
+    #tooltipEvents = new AbortController();
+    #windowEvents?: AbortController;
+    #openSet?: Set<TooltipContainer>;
+    #hideFnc = this.hide.bind(this);
+    #tooltipHovered = false;
+    #updateTimer?: ReturnType<typeof setTimeout>;
+    #delays: { Show: number, Hide: number; }; // eslint-disable-line jsdoc/require-jsdoc
+    #view: Window | null = null;
+
+    /**
+     * Create the content container.
+     * @param owner The DOM element this tooltip refers to.
+     * @param position The tooltip position requested by the owner component.
+     * @param delays The delays in ms before a tooltip is displayed/hidden. Negative values for
+     * `Show` and/or `Hide` are set to `0`. Default: `AElementComponent.TooltipDelays`.
+     */
+    constructor(owner: HTMLElement, position: TooltipPosition, delays = AElementComponent.TooltipDelays) {
+        super();
+        this._dom = owner.ownerDocument.createElement("div");
+        this.#position = position;
+        this.#applyPosition(position);
+        this.#delays = { Show: Math.max(delays.Show, 0), Hide: Math.max(delays.Hide, 0) }; // eslint-disable-line jsdoc/require-jsdoc
+        this.#content = owner.ownerDocument.createElement("div");
+        this.#content.className = "__tooltip-content__";
+        this._dom.appendChild(this.#content);
+        this.setChildrenDOMTarget(this.#content);
+        this.#owner = owner;
+        const listenerOptions = { signal: this.#tooltipEvents.signal }; // eslint-disable-line jsdoc/require-jsdoc
+        for (const type of ["pointerenter", "pointerleave", "pointercancel"] as const) {
+            this.#owner.addEventListener(type, this.#onOwnerPointer, listenerOptions);
+            this.DOM.addEventListener(type, this.#onTooltipPointer, listenerOptions);
+        }
+        this.DOM.addEventListener("beforetoggle", this.#onBeforeToggle, listenerOptions);
+    }
+
+    /**
+     * Close open tooltips whose owners are in the given DOM subtree.
+     * @param root The root of the affected subtree.
+     * @param onlyInvisible Whether to close tooltips only if their owners are invisible.
+     */
+    public static hideForOwners(root: HTMLElement, onlyInvisible: boolean): void {
+        const openTooltips = this.#openByDocument.get(root.ownerDocument);
+        if (!openTooltips) {
+            return;
+        }
+        for (const tooltip of openTooltips) {
+            if (root.contains(tooltip.#owner) && (!onlyInvisible || !tooltip.#owner.checkVisibility({ visibilityProperty: true }))) { // eslint-disable-line jsdoc/require-jsdoc
+                tooltip.hide();
+            }
+        }
+    }
+
+    /**
+     * Get/set the delays in ms before a tooltip is displayed/hidden. `Show`/`Hide` are set to `0`
+     * if assigned a negative value.
+     */
+    public get Delays(): { Show: number; Hide: number; } { // eslint-disable-line jsdoc/require-jsdoc
+        return { ...this.#delays };
+    }
+    /** @inheritdoc */
+    public set Delays(v: { Show?: number; Hide?: number; }) { // eslint-disable-line jsdoc/require-jsdoc
+        this.delays(v);
+    }
+
+    /**
+     * Set the delays in ms before a tooltip is displayed/hidden. `Show`/`Hide` are set to `0` if
+     * assigned a negative value.
+     * @param v An object with the delays for displaying/hiding tooltips.
+     * @param v.Show The delays in ms before a tooltip is displayed (optional).
+     * @param v.Hide The delays in ms before a tooltip is hidden (optional).
+     * @returns This instance.
+     */
+    public delays(v: { Show?: number; Hide?: number; }): this { // eslint-disable-line jsdoc/require-jsdoc
+        v.Show !== undefined && (this.#delays.Show = Math.max(v.Show, 0));
+        v.Hide !== undefined && (this.#delays.Hide = Math.max(v.Hide, 0));
+        return this;
+    }
+
+    /**
+     * Update the requested tooltip position, including while the tooltip is open.
+     * @param position The position requested by the owner component.
+     */
+    public position(position: TooltipPosition): void {
+        this.#position = position;
+        if (position === TooltipPosition.DEFAULT && this.DOM.matches(":popover-open")) {
+            const style = this.#owner.ownerDocument.defaultView?.getComputedStyle(this.#owner);
+            this.#applyPosition(this.#resolvePosition(style));
+        } else {
+            this.#applyPosition(position);
+        }
+        this.syncTether();
+    }
+
+    /** Show the tooltip. */
+    public show(): void {
+        const dom = this.DOM;
+        try {
+            if (dom.isConnected && this.#owner.ownerDocument.hasFocus() && !dom.matches(":popover-open") && this.#owner.checkVisibility({ visibilityProperty: true })) { // eslint-disable-line jsdoc/require-jsdoc
+                const style = dom.ownerDocument.defaultView?.getComputedStyle(this.#owner);
+                // The shared host can have a different direction than the owner.
+                dom.dir = style?.direction ?? "";
+                this.#applyPosition(this.#resolvePosition(style));
+                const tetherScope = this.#owner.closest(".tt-tether, .tt-no-tether");
+                const tetherEnabled = tetherScope
+                    ? !tetherScope.classList.contains("tt-no-tether")
+                    : style?.getPropertyValue("--tooltip-tether-enabled").trim() === "1";
+                dom.classList.toggle("tt-tether", tetherEnabled);
+                dom.showPopover({ source: this.#owner }); // eslint-disable-line jsdoc/require-jsdoc
+            }
+        } finally {
+            if (dom.matches(":popover-open")) {
+                this.#registerOpen();
+                this.syncTether();
+                this.#startWatchingWindow();
+                const dialog = dom.closest("dialog");
+                const signal = this.#windowEvents?.signal;
+                if (signal) {
+                    dom.ownerDocument.addEventListener("scroll", this.#onScroll, { capture: true, passive: true, signal }); // eslint-disable-line jsdoc/require-jsdoc
+                    if (dialog?.open) {
+                        dialog.addEventListener("keydown", this.#onKeyDown, { capture: true, signal }); // eslint-disable-line jsdoc/require-jsdoc
+                    }
+                }
+            } else if (this.#updateTimer === undefined) {
+                this.#stopWatchingWindow();
+            }
+        }
+    };
+
+    /** Hide the tooltip. */
+    public hide(): void {
+        clearTimeout(this.#updateTimer);
+        this.#updateTimer = undefined;
+        this.#stopWatchingWindow();
+        if (this.DOM.matches(":popover-open")) {
+            this.DOM.hidePopover();
+        }
+    };
+
+    /**
+     * Called by `AElementComponent` on various occasions (e.g. events triggered by `IChildren`).
+     * Depending on the new state the tooltip must be closed.
+     */
+    public sync(): void {
+        const previousHost = this.DOM.parentNode;
+        const wasConnected = this.DOM.isConnected;
+        this.#syncAttachment();
+        const connected = this.DOM.isConnected;
+        const view = this.#owner.ownerDocument.defaultView;
+        if (!this.DOM.isConnected || this.DOM.parentNode !== previousHost || view !== this.#view) {
+            clearTimeout(this.#updateTimer);
+            this.#updateTimer = undefined;
+            this.#tooltipHovered = false;
+            this.#stopWatchingWindow();
+        }
+        this.#view = view;
+        if (!wasConnected && connected && this.#owner.matches(":hover")) {
+            this.#tooltipHovered = true;
+            this.#update(this.#delays.Show);
+        }
+        this.syncTether();
+    }
+
+    /**
+     * Position the tether (if any) using the rendered geometry after CSS has applied its fallbacks.
+     */
+    public syncTether(): void {
+        const tooltip = this.DOM;
+        if (!tooltip.classList.contains("tt-tether") || !tooltip.matches(":popover-open")) {
+            return;
+        }
+        const ownerBox = this.#owner.getBoundingClientRect();
+        const tooltipBox = tooltip.getBoundingClientRect();
+        const sharesWidth = ownerBox.left < tooltipBox.right && tooltipBox.left < ownerBox.right;
+        const sharesHeight = ownerBox.top < tooltipBox.bottom && tooltipBox.top < ownerBox.bottom;
+        let side: "top" | "bottom" | "left" | "right" | undefined;
+        if (sharesWidth && tooltipBox.top >= ownerBox.bottom) {
+            side = "top";
+        } else if (sharesWidth && tooltipBox.bottom <= ownerBox.top) {
+            side = "bottom";
+        } else if (sharesHeight && tooltipBox.left >= ownerBox.right) {
+            side = "left";
+        } else if (sharesHeight && tooltipBox.right <= ownerBox.left) {
+            side = "right";
+        }
+        if (!side) {
+            delete tooltip.dataset.tetherSide;
+            return;
+        }
+        const horizontal = side === "top" || side === "bottom";
+        const ownerStart = horizontal ? ownerBox.left : ownerBox.top;
+        const ownerEnd = horizontal ? ownerBox.right : ownerBox.bottom;
+        const tooltipStart = horizontal ? tooltipBox.left : tooltipBox.top;
+        const tooltipEnd = horizontal ? tooltipBox.right : tooltipBox.bottom;
+        let target = (ownerStart + ownerEnd) / 2;
+        if (!TooltipContainer.#centeredPositions.some(position => tooltip.classList.contains(position))) {
+            // The default is bottom-start. Use the shared edge for it and other non-centered positions.
+            target = (Math.max(ownerStart, tooltipStart) + Math.min(ownerEnd, tooltipEnd)) / 2;
+        }
+        // Absolute insets start at the padding box; center the tether on the outer border edge.
+        const style = tooltip.ownerDocument.defaultView?.getComputedStyle(tooltip);
+        const borderStart = parseFloat((horizontal ? style?.borderLeftWidth : style?.borderTopWidth) ?? "0");
+        tooltip.dataset.tetherSide = side;
+        tooltip.style.setProperty("--_tooltip-tether-offset", `${target - tooltipStart - borderStart}px`);
+        tooltip.style.setProperty("--_tooltip-tether-edge", style?.getPropertyValue(`border-${side}-width`) || "0px");
+    }
+
+    /**
+     * Resolve the preferred position from the component, its CSS and the static default.
+     * @param style The computed style of the tooltip owner.
+     * @returns The position to apply.
+     */
+    #resolvePosition(style?: CSSStyleDeclaration): TooltipPosition {
+        if (this.#position !== TooltipPosition.DEFAULT) {
+            return this.#position;
+        }
+        const css = (style?.getPropertyValue("--tooltip-default-position") ?? "").trim().replace(/^(["'])(.*)\1$/u, "$2");
+        const cssPosition = TooltipContainer.#positions.find(position => position !== TooltipPosition.DEFAULT && position === css);
+        return cssPosition ?? AElementComponent.DefaultTooltipPosition;
+    }
+
+    /**
+     * Replace the currently applied position class.
+     * @param position The resolved tooltip position.
+     */
+    #applyPosition(position: TooltipPosition): void {
+        if (position !== this.#appliedPosition) {
+            this.removeClass(this.#appliedPosition).addClass(position);
+            this.#appliedPosition = position;
+        }
+    }
+
+    /** Register this tooltip after the popover has opened. */
+    #registerOpen(): void {
+        const doc = this.DOM.ownerDocument;
+        let open = TooltipContainer.#openByDocument.get(doc);
+        if (!open) {
+            open = new Set();
+            TooltipContainer.#openByDocument.set(doc, open);
+        }
+        open.add(this);
+        this.#openSet = open;
+    }
+
+    /** Unregister this tooltip when it closes or is disposed of. */
+    #unregisterOpen(): void {
+        this.#openSet?.delete(this);
+        this.#openSet = undefined;
+    }
+
+    /**
+     * Detaches a tooltip (DOM node only) without disposing its content. Its host is also removed,
+     * if it no longer contains other tooltips.
+     */
+    #detach(): void {
+        const tooltip = this.DOM;
+        const host = tooltip.parentElement;
+        tooltip.matches(":popover-open") && tooltip.hidePopover();
+        tooltip.remove();
+        if (host && TooltipContainer.#hostElements.has(host) && !host.hasChildNodes()) {
+            host.remove();
+        }
+    }
+
+    /**
+     * Attaches a tooltip (container) to its owner's document, or detaches it without disposing its
+     * content. Hosts are kept separate from the components child collection. Dialogs keep their own
+     * tooltips inside the (modal) dialog's non-inert subtree.
+     */
+    #syncAttachment(): void {
+        const owner = this.#owner;
+        const tooltip = this.DOM;
+        const doc = owner.ownerDocument;
+        const dialog = owner.closest("dialog");
+        const target = dialog ?? doc.body;
+        if (!owner.isConnected || !target || (dialog && !dialog.open)) {
+            this.#detach();
+            return;
+        }
+        const scope = dialog ?? doc;
+        let host = TooltipContainer.#hosts.get(scope);
+        if (!host) {
+            host = doc.createElement("div");
+            host.id = dialog ? "__TOOLTIPS__" + cid() : "__TOOLTIPS__";
+            host.style.display = "contents";
+            TooltipContainer.#hosts.set(scope, host);
+            TooltipContainer.#hostElements.add(host);
+        }
+        if (tooltip.parentNode !== host) {
+            this.#detach();
+            host.appendChild(tooltip);
+        }
+        if (host.parentNode !== target) {
+            target.appendChild(host);
+        }
+    }
+
+    /**
+     * Shows/hides the tooltip after a timeout.
+     * @param timeOut The timeout in ms for the update timer.
+     */
+    #update(timeOut: number): void {
+        clearTimeout(this.#updateTimer);
+        if (this.#tooltipHovered && this.DOM.isConnected) {
+            this.#startWatchingWindow();
+        } else if (!this.DOM.matches(":popover-open")) {
+            this.#stopWatchingWindow();
+        }
+        this.#updateTimer = setTimeout(() => {
+            this.#updateTimer = undefined;
+            if (!this.#tooltipHovered) {
+                this.hide();
+            } else if (this.#owner.matches(":hover")) {
+                this.show();
+            } else if (!this.DOM.matches(":popover-open")) {
+                this.#stopWatchingWindow();
+            }
+        }, timeOut);
+    }
+
+    /** Install global listeners which handle tooltip display on various window events. */
+    #startWatchingWindow(): void {
+        if (this.#windowEvents || !this.#view) {
+            return;
+        }
+        this.#windowEvents = new AbortController();
+        const options = { signal: this.#windowEvents.signal }; // eslint-disable-line jsdoc/require-jsdoc
+        this.#view.addEventListener("blur", this.#hideFnc, options);
+        this.#view.addEventListener("resize", this.#hideFnc, options);
+        this.#view?.addEventListener("focus", () => {
+            this.#tooltipHovered = this.#owner.matches(":hover");
+            this.#update(this.#delays.Show);
+        }, options);
+    }
+
+    /** Release all window listeners and reset the tether state. */
+    #stopWatchingWindow(): void {
+        this.#windowEvents?.abort();
+        this.#windowEvents = undefined;
+        delete this.DOM.dataset.tetherSide;
+    }
+
+    /**
+     * Handle the pointer enter event on the tooltip owner.
+     * @param event The pointer event.
+     */
+    #onOwnerPointer = (event: PointerEvent): void => {
+        if (event.pointerType !== "touch") {
+            if (event.type === "pointerleave" && !this.#owner.checkVisibility({ visibilityProperty: true })) { // eslint-disable-line jsdoc/require-jsdoc
+                this.hide();
+                return;
+            }
+            this.#tooltipHovered = event.type === "pointerenter";
+            this.#update(this.#tooltipHovered ? this.#delays.Show : this.#delays.Hide);
+        }
+    };
+
+    /**
+     * Handle the pointer event on the tooltip itself. Hovering over the tooltip will prevent
+     * closing it.
+     * @param event The tooltip pointer event.
+     */
+    #onTooltipPointer = (event: PointerEvent): void => {
+        if (event.pointerType !== "touch") {
+            this.#tooltipHovered = event.type === "pointerenter";
+            this.#update(this.#tooltipHovered ? this.#delays.Show : this.#delays.Hide);
+        }
+    };
+
+    /**
+     * Closes an open tooltip on pressing `Escape`. This is done before a surrounding dialog (if
+     * any) handles the `Escape` key.
+     * @param event The keyboard event.
+     */
+    #onKeyDown = (event: KeyboardEvent): void => {
+        if (event.key !== "Escape" || !this.DOM.matches(":popover-open")) {
+            return;
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        this.hide();
+    };
+
+    /**
+     * Close the tooltip when the anchor's scroll context moves.
+     * @param event The scroll event.
+     */
+    #onScroll = (event: Event): void => {
+        const target = event.target as Node | null;
+        if (target?.contains(this.#owner)) {
+            this.hide();
+        }
+    };
+
+    /**
+     * Observe native tooltip state changes, this includes pressing `Esc` and clicking outside the
+     * tooltip.
+     * @param event The popover state change.
+     */
+    #onBeforeToggle = (event: ToggleEvent): void => {
+        if (event.target !== this.DOM) {
+            return;
+        }
+        clearTimeout(this.#updateTimer);
+        this.#updateTimer = undefined;
+        if (event.newState === "closed") {
+            this.#unregisterOpen();
+            this.#tooltipHovered = false;
+            this.#stopWatchingWindow();
+        }
+    };
+
+    /** @inheritdoc */
+    protected override clearOwner(): void {
+        this.#content.replaceChildren();
+    }
+
+    /** @inheritdoc */
+    public override dispose(): void {
+        this.#detach();
+        this.#unregisterOpen();
+        clearTimeout(this.#updateTimer);
+        this.#stopWatchingWindow();
+        this.#tooltipEvents.abort();
+        super.dispose();
+    }
+}
+
+/**
  * Abstract base class for creating components that manage their own component tree/user interface
  * without exposing inner components as children of the component. For example, if a component is
  * needed that displays personal data such as first name, last name and date of birth, it may seem
@@ -1979,12 +2645,25 @@ export interface AElementComponentWithChildren<T extends HTMLElementWithChildren
  * ```
  */
 export abstract class AElementComponentWithInternalUI<UI extends (IElementComponent<HTMLElement> & IChildren), EventMap extends EventMapVoid = DefaultEventMap> extends AElementComponent<UI["DOM"], EventMap> {
-    // export abstract class AElementComponentWithInternalUI<UI extends (IElementComponent<HTMLElement> & IChildren), EventMap extends EventMapVoid = DefaultEventMap> extends AElementComponent<HTMLElement, EventMap> {
     /** The container which constitutes the component tree/user interface of the component. */
     protected ui: UI;
     #mountUI: boolean;
     #initialized = false;
     #disposing: boolean = false;
+
+    /**
+     * @inheritdoc
+     * @internal
+     */
+    public override[Tooltip_SyncSubTree](visited = new Set<object>()): void {
+        if (this.Disposed || visited.has(this)) {
+            return;
+        }
+        super[Tooltip_SyncSubTree](visited);
+        if (this.ui instanceof AElementComponent) {
+            this.ui[Tooltip_SyncSubTree](visited);
+        }
+    }
 
     /** @inheritdoc */
     public override text(_text: NullableString): this {

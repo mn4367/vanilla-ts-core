@@ -21,7 +21,8 @@ import {
     Phrase,
     Phrases,
     PopoverAttrValues,
-    ResizableValues
+    ResizableValues,
+    TooltipPosition
 } from "./Types.js";
 
 
@@ -732,7 +733,7 @@ export interface INodeComponent<T extends Node, EventMap extends EventMapVoid = 
      * _Important notes:_
      * - Reading `Text` could be expensive since the `textContent` properties of all child nodes
      *   have to be evaluated recursively and concatenated by the browser!
-     * - The normal behaviour of setting `textContent` on a node/HTML element is that this destroys
+     * - The normal behavior of setting `textContent` on a node/HTML element is that this destroys
      *   all existing child nodes. Setting `Text` should therefore be handled in a different way for
      *   components that rely on HTML child nodes! This can easily be done with `public override
      *   get Text(): NullableString ...` and leaving out the setter in an implementing class or
@@ -1182,6 +1183,203 @@ export interface IElementComponent<T extends HTMLElement, EventMap extends Event
     style(property: CSSPropertyNames | CSSStyleDeclarations, value?: NullableString, important?: boolean): this;
 
     /**
+     * Get/set the tooltip position requested by this component. `TooltipPosition.DEFAULT` uses a
+     * valid `--tooltip-default-position` CSS variable from the owner, or the static default if none
+     * is set. The static default initially places the tooltip as `TooltipPosition.BOTTOM_START`
+     * would.
+     * @see {@link TooltipPosition}
+     */
+    TooltipPosition: TooltipPosition;
+
+    /**
+     * Set the tooltip position requested by this component. `TooltipPosition.DEFAULT` uses a valid
+     * `--tooltip-default-position` CSS variable from the owner, or the static default if none is
+     * set. The static default initially places the tooltip as `TooltipPosition.BOTTOM_START` would.
+     * @param tooltipPosition The preferred placement before applying CSS fallbacks.
+     * @returns This instance.
+     * @see {@link TooltipPosition}
+     */
+    tooltipPosition(tooltipPosition: TooltipPosition): this;
+
+    /**
+     * Set tooltip(s) of the component. This is very similar to setting the `title` attribute with
+     * the following differences:
+     *
+     * - `title` only accepts a single string for its content, A tooltip can be assigned any number
+     *   of strings and phrasing content component instances.
+     * - The content displayed by the `title` attribute can't be styled, the content of a tooltip is
+     *   made up of regular styleable components.
+     * - Most browsers have a limit for the (displayed) length of the `title` attribute. Longer
+     *   strings are simply cut off. This limit doesn't exist for tooltips
+     * - The content displayed by the `title` attribute may extend beyond the edge of the browser
+     *   window, while the content displayed by a tooltip is always shown entirely within the
+     *   browser window.
+     *
+     * __Further notes:__
+     *
+     * - Tooltips are intended as an alternative to the `title` attribute to address its
+     *   shortcomings. Tooltips __must not__ be used for displaying large, complex component trees.
+     *   Styling should be sparse. They also __must not__ provide any interactivity, custom focus or
+     *   event handling. Nothing is done to address the problems arising from such abuses.
+     * - Tooltips appear automatically after a delay (usually 500 ms) of pointer hover within the
+     *   owner. They remain visible while hover is retained, including hover over the tooltip
+     *   itself. Pressing `Escape`, native light dismiss, window focus loss and window resizing
+     *   close the tooltip immediately. Tooltips are also closed (after a dealy, usually 100 ms)
+     *   when the pointer leaves the owner or the the tooltip itself.
+     * - Add `tt-tether` to the owner or an ancestor to display a tether, such as an arrow pointing
+     *   toward the owner. Use `tt-no-tether` to disable it for a subtree. When the tooltip opens,
+     *   the nearest element with either class decides, including the owner itself. If that element
+     *   has both classes, `tt-no-tether` wins. Changes to these classes take effect the next time
+     *   the tooltip opens.
+     * - Using `title` and tooltips together usually makes no sense. Nothing is done to prevent
+     *   problems arising from this type of use.
+     * - Tooltip component trees and their containers must be kept completely separate from the
+     *   normal component tree (@see {@link IChildren}). Due to their unique nature, they can be
+     *   considered a standalone concept alongside the normal component architecture.
+     * - Tooltips manage their content components on their own once they have been passed to them;
+     *   therefore, these content components should not be used anywhere else, and no references to
+     *   them should be retained (see next point).
+     * - __Setting tooltip(s) must remove _and dispose of (!)_ all current tooltip elements of the
+     *   component and append the new tooltip(s).__
+     * - __Setting tooltip(s) with `Tooltip` is therefore always a destroying operation!__
+     * - If the length of `tooltip` is `0` or `tooltip` is `undefined` then every tooltip component
+     *   must be disposed of and removed. The component is then empty.
+     * - If the length of `tooltip` is greater than `0` then for any element of `tooltip` that is of
+     *   type `string`, an instance of a class that implements `INodeComponent<Text>` must be
+     *   created with this string, so even pure text tooltip elements are 'real' components. Any
+     *   element that is an empty string (`""`) must be ignored.
+     * - The getter always returns `Phrases` or `undefined` while the setter accepts a single
+     *   `Phrase`, `Phrases` and `undefined`.
+     * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Content_categories#phrasing_content
+     * @example
+     * ```typescript
+     * import { Em, Span, Text } from "@vanilla-ts/dom";
+     *
+     * const span = new Span();
+     *
+     * // ANY CONTENT SET WITH `Tooltip` BEFORE WILL BE DISPOSED OF BY ALL OF THE FOLLOWING
+     * // REASSIGNMENTS OF `Tooltip`!!!
+     *
+     * // This creates an instance of a class that satisfies `INodeComponent<Text>` with the
+     * // `textContent` 'Hello World!' and uses this instance as the only tooltip element.
+     * span.Tooltip = "Hello world!";
+     * // This replaces all current tooltip elements with an instance of an `Em` component.
+     * span.Tooltip = new Em("Hello world!");
+     * // This replaces all current tooltip elements with `INodeComponent<Text>`/`Em` components.
+     * span.Tooltip = ["Hello ", new Em("world"), "!"];
+     * // Setting dedicated `Text` _components_ is also possible (instead of `string`).
+     * span.Tooltip = new Text("Hello world!");
+     * // The following two lines remove and dispose of all current tooltip elements.
+     * span.Tooltip = [];
+     * span.Tooltip = undefined;
+     * ```
+     */
+    set Tooltip(tooltip: Phrase | Phrases | undefined);
+    get Tooltip(): Phrases | undefined; // eslint-disable-line jsdoc/require-jsdoc
+
+    /**
+     * Set tooltip(s) of the component. This is very similar to setting the `title` attribute with
+     * the following differences:
+     *
+     * - `title` only accepts a single string for its content, A tooltip can be assigned any number
+     *   of strings and phrasing content component instances.
+     * - The content displayed by the `title` attribute can't be styled, the content of a tooltip is
+     *   made up of regular styleable components.
+     * - Most browsers have a limit for the (displayed) length of the `title` attribute. Longer
+     *   strings are simply cut off. This limit doesn't exist for tooltips.
+     * - The content displayed by the `title` attribute may extend beyond the edge of the browser
+     *   window, while the content displayed by a tooltip is always shown entirely within the
+     *   browser window.
+     *
+     * __Further notes:__
+     * - Tooltips are intended as an alternative to the `title` attribute to address its
+     *   shortcomings. Tooltips __must not__ be used for displaying large, complex component trees.
+     *   Styling should be sparse. They also __must not__ provide any interactivity, custom focus or
+     *   event handling. Nothing is done to address the problems arising from such abuses.
+     * - Tooltips appear automatically after a delay (usually 500 ms) of pointer hover within the
+     *   owner. They remain visible while hover is retained, including hover over the tooltip
+     *   itself. Pressing `Escape`, native light dismiss, window focus loss and window resizing
+     *   close the tooltip immediately. Tooltips are also closed (after a dealy, usually 100 ms)
+     *   when the pointer leaves the owner or the the tooltip itself.
+     * - Add `tt-tether` to the owner or an ancestor to display a tether, such as an arrow pointing
+     *   toward the owner. Use `tt-no-tether` to disable it for a subtree. When the tooltip opens,
+     *   the nearest element with either class decides, including the owner itself. If that element
+     *   has both classes, `tt-no-tether` wins. Changes to these classes take effect the next time
+     *   the tooltip opens.
+     * - Using `title` and tooltips together usually makes no sense. Nothing is done to prevent
+     *   problems arising from this type of use.
+     * - Tooltip component trees and their containers must be kept completely separate from the
+     *   normal component tree (@see {@link IChildren}). Due to their unique nature, they can be
+     *   considered a standalone concept alongside the normal component architecture.
+     * - Tooltips manage their content components on their own once they have been passed to them;
+     *   therefore, these content components should not be used anywhere else, and no references to
+     *   them should be retained (see next point).
+     * - __Setting tooltip(s) must remove _and dispose of (!)_ all current tooltip elements of the
+     *   component and append the new tooltip(s).__
+     * - __Setting tooltip(s) with `tooltip()` is therefore always a destroying operation!__
+     * - If the length of `tooltip` is `0` or `tooltip` is omitted then every tooltip component must
+     *   be disposed of and removed. The component is then empty.
+     * - If the length of `tooltip` is greater than `0` then for any element of `tooltip` that is of
+     *   type `string`, an instance of a class that implements `INodeComponent<Text>` must be
+     *   created with this string, so even pure text tooltip elements are 'real' components. Any
+     *   element that is an empty string (`""`) must be ignored.
+     * @param tooltip The phrasing content to be set as the new tooltip content for the component.
+     * @returns This instance.
+     * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Content_categories#phrasing_content
+     * @example
+     * ```typescript
+     * import { Em, Span, Text } from "@vanilla-ts/dom";
+     *
+     * // ANY CONTENT SET WITH `tooltip()` BEFORE WILL BE DISPOSED OF BY ALL OF THE FOLLOWING
+     * // CALLS OF `tooltip()`!!!
+     *
+     * // The following 3 code lines all set tooltip _components_ build from the given parameters
+     * // (`INodeComponent<Text>` components/`Em` component). Setting dedicated `Text` _components_
+     * // is also possible (instead of `string`).
+     * const span = new Span().tooltip("Hello world!");
+     * const span = new Span().tooltip(new Text("Hello world!"));
+     * const span = new Span().tooltip("Hello ", new Em("world"), "!");
+     * // The following lines removes and disposes of all current tooltip elements.
+     * const span = new Span().tooltip();
+     * ```
+     */
+    tooltip(...tooltip: Phrases): this;
+
+    /** Indicates whether the tooltip (if any) is currently showing. */
+    get TooltipShowing(): boolean;
+
+    /**
+     * Get/set individual delays in ms before a tooltip is displayed/hidden. `Show` / `Hide` are set
+     * to `0` if assigned a negative value. If no tooltips are set (i.e. `<instance>.Tooltip.length
+     * === 0`) the getter returns the current value of the static property `TooltipDelays` and the
+     * setter does nothing!.
+     */
+    TooltipDelays: { Show: number; Hide: number; }; // eslint-disable-line jsdoc/require-jsdoc
+
+    /**
+     * Set individual delays in ms before a tooltip is displayed/hidden. `Show` / `Hide` are set to
+     * `0` if assigned a negative value. This function does nothing, when there are no tooltips set
+     * (i.e. `<instance>.Tooltip.length === 0`)!
+     * @param v An object with the delays for displaying/hiding tooltips.
+     * @param v.Show The delays in ms before a tooltip is displayed (optional).
+     * @param v.Hide The delays in ms before a tooltip is hidden (optional).
+     * @returns This instance.
+     */
+    tooltipDelays(v: { Show?: number; Hide?: number; }): this; // eslint-disable-line jsdoc/require-jsdoc
+
+    /**
+     * Shows the tooltip of the component (if any).
+     * @returns This instance.
+     */
+    showTooltip(): this;
+
+    /**
+     * Hides the tooltip of the component (if any).
+     * @returns This instance.
+     */
+    hideTooltip(): this;
+
+    /**
      * Sets the focus to the DOM element of this component.\
      * __Note:__ For many components, especially components with nested components, this must be
      * overridden in order to focus the desired DOM element.
@@ -1438,7 +1636,7 @@ export interface IComponentFactory<T extends IComponent> {
      * Set up a component.
      * @param component The component to be set up.
      * @param data Additional data which can be passed to `setupComponent`. This can be used to
-     * configure the behaviour of `setupComponent`.
+     * configure the behavior of `setupComponent`.
      * @returns A component that has been setup.
      */
     setupComponent(component: T, data?: unknown): T;
