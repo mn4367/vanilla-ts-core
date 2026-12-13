@@ -426,6 +426,25 @@ export function rectContains(rect: DOMRect, point: DOMPoint): boolean {
 }
 
 /**
+ * Moves or inserts a DOM node. Uses `moveBefore()` to preserve focus for moves within a DOM tree
+ * where supported. Uses `insertBefore()` for document fragments, moves between trees, and browsers
+ * without `moveBefore()`.
+ * @param destination The element receiving the node.
+ * @param child The DOM node to move.
+ * @param before The reference node, or `null` to append at the end.
+ * @see https://developer.mozilla.org/en-US/docs/Web/API/Element/moveBefore
+ */
+export function moveNode(destination: HTMLElement, child: Node, before: Node | null): void {
+    if ("moveBefore" in destination && typeof destination.moveBefore === "function"
+        && child.nodeType !== Node.DOCUMENT_FRAGMENT_NODE
+        && child.getRootNode({ composed: true }) === destination.getRootNode({ composed: true })) { // eslint-disable-line jsdoc/require-jsdoc
+        destination.moveBefore(child, before);
+    } else {
+        destination.insertBefore(child, before);
+    }
+}
+
+/**
  * A function that returns a string starting with `_` followed by six random alphanumeric
  * characters. The intended use case is to create unique IDs for HTML elements. The characters are
  * chosen out of the range `0` to `9` and `a` to `z` so a result could be `_j9e20f`. This function

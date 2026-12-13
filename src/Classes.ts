@@ -49,6 +49,7 @@ import {
     cid,
     mixin,
     mixinDOMProperties,
+    moveNode,
     toKebabCase
 } from "./Utils.js";
 
@@ -1664,7 +1665,7 @@ export abstract class AChildren<T extends HTMLElementWithChildren, Child extends
      * The DOM element which contains the DOM elements of the child components. Will/must be
      * assigned once by calling `setChildrenDOMTarget()`.
      */
-    [IChildren_DOM]: T;
+    [IChildren_DOM]: HTMLElement;
 
     /**
      * Sets the DOM element on which `AChildren` operates. _Must_ be called by classes that use
@@ -1993,6 +1994,12 @@ export interface IChildrenMixin<Child extends INodeComponent<Node> = INodeCompon
  * Abstract base implementation of a component, *that does allow* adding child components.
  */
 export abstract class AElementComponentWithChildren<T extends HTMLElementWithChildren, Child extends INodeComponent<Node> = INodeComponent<Node>, EventMap extends EventMapVoid = DefaultEventMap> extends AElementComponent<T, EventMap> implements IElementWithChildrenComponent<T, Child, EventMap> { // eslint-disable-line @typescript-eslint/no-unsafe-declaration-merging
+    /** The active DOM target for child operations, initialized by the `AChildren` mixin. */
+    declare [IChildren_DOM]: HTMLElement;
+
+    /** Restores the previous DOM target and disposes of the viewport when one is attached. */
+    #detachChildrenViewport?: () => void;
+
     static {
         /** Mixin the IChildren implementation (which has to target `this._dom`). */
         mixin(false, AElementComponentWithChildren, AChildren);
@@ -2000,6 +2007,129 @@ export abstract class AElementComponentWithChildren<T extends HTMLElementWithChi
 
     /** @inheritdoc */
     public override readonly ComponentType: ComponentType = ComponentType.ELEMENT_WITH_CHILDREN;
+
+    /**
+     * Add a DOM wrapper around this component's content and use an element inside it as the new
+     * destination for child operations.
+     *
+     * The method inserts `root` into the current child DOM target and moves the nodes that were
+     * already there, including text nodes, into `content` in order. The component keeps its child
+     * list and remains the `Parent` of its child components. Using the component's `append()`,
+     * `insert()` and `remove()` methods works as usual. `clear()` empties the content area and
+     * leaves the wrapper in place.
+     *
+     * Calling the returned function moves the current content back to its previous DOM target and
+     * removes the wrapper. This includes any children added while the wrapper was attached. Calling
+     * the returned function again has no effect. Disposing of the component also removes the
+     * wrapper and runs the cleanup callback.
+     *
+     * A component can have one attached viewport at a time. Its child DOM target must allow the
+     * wrapper in its HTML content model. CSS selectors for direct children may need to be updated.
+     *
+     * Besides adding, for example, a scroll area, this can add a toolbar above existing content or
+     * temporarily place the content in a clipped preview. The wrapper supplies the layout and
+     * behavior for those uses.
+     * @param root The wrapper's outer element. It must have no parent and belong to the same
+     * document as the current child DOM target.
+     * @param content An empty element inside `root` that will receive the child DOM nodes.
+     * @param dispose Callback to release wrapper resources, such as listeners or observers. It runs
+     * after the wrapper has been removed. Pass a no-op if no cleanup is needed.
+     * @returns A function that restores the previous child DOM target and removes the wrapper.
+     * @throws {Error} If the component is disposed, has no initialized child DOM target, already
+     * has an attached viewport, or the supplied elements form an invalid wrapper.
+     * @example
+     * ```ts
+     * import { ElementComponentWithChildren } from "@vanilla-ts/core";
+     *
+     * const panel = new ElementComponentWithChildren<HTMLDivElement>("div");
+     * const original = new ElementComponentWithChildren<HTMLParagraphElement>("p")
+     *     .text("This paragraph was already in the panel.");
+     * panel.append(original);
+     *
+     * const wrapper = document.createElement("div");
+     * wrapper.style.cssText = "border: 2px solid #2563eb; padding: 1rem; background: #eff6ff; color: #172554;";
+     * const heading = document.createElement("h2");
+     * heading.textContent = "Attached! Outer blue div with border and this heading were added by attachChildrenViewport().";
+     * const content = document.createElement("div");
+     * wrapper.append(heading, content);
+     *
+     * const add = document.createElement("button");
+     * add.textContent = "Add paragraph";
+     * add.onclick = () => {
+     *     panel.append(new ElementComponentWithChildren<HTMLParagraphElement>("p")
+     *         .text("This paragraph was added through panel.append()."));
+     * };
+     *
+     * const toggle = document.createElement("button");
+     * toggle.textContent = "Show preview frame";
+     * document.body.append(toggle, " ", add, panel.DOM);
+     *
+     * let detach: (() => void) | undefined;
+     * toggle.onclick = () => {
+     *     if (detach) {
+     *         detach(); // The frame disappears. All paragraphs stay in the panel.
+     *         detach = undefined;
+     *         toggle.textContent = "Show preview frame";
+     *     } else {
+     *         // Existing paragraphs move into the frame. New paragraphs appear there too.
+     *         detach = panel.attachChildrenViewport(wrapper, content, () => {});
+     *         toggle.textContent = "Remove preview frame";
+     *     }
+     * };
+     * ```
+     */
+    public attachChildrenViewport(root: HTMLElement, content: HTMLElement, dispose: () => void): () => void {
+        const previousTarget = this[IChildren_DOM];
+        if (this.Disposed || !previousTarget || this.#detachChildrenViewport) {
+            throw new Error("Cannot attach a viewport to this component.");
+        }
+        if (root.parentNode || root === content || !root.contains(content) || content.hasChildNodes()
+            || root.ownerDocument !== previousTarget.ownerDocument || root.contains(previousTarget)) {
+            throw new Error("A viewport must be detached and have an empty content element.");
+        }
+
+        const children = Array.from(previousTarget.childNodes);
+        previousTarget.appendChild(root);
+        this[IChildren_DOM] = content;
+
+        const detach = () => { // eslint-disable-line jsdoc/require-jsdoc
+            if (this.#detachChildrenViewport !== detach) {
+                return;
+            }
+            this[IChildren_DOM] = previousTarget;
+            for (const child of Array.from(content.childNodes)) {
+                moveNode(previousTarget, child, root);
+            }
+            root.remove();
+            this.#detachChildrenViewport = undefined;
+            dispose();
+        };
+
+        this.#detachChildrenViewport = detach;
+        for (const child of children) {
+            moveNode(content, child, null);
+        }
+        return detach;
+    }
+
+    /**
+     * The element for direct DOM operations on the component's content. While a viewport is
+     * attached, this is its content element. Otherwise it is the component's own DOM element. For
+     * adding or removing child components the regular `append()`, `insert()`, `remove()` etc.
+     * functions should always be used!
+     */
+    protected get ChildrenContentDOM(): HTMLElement {
+        return this.#detachChildrenViewport ? this[IChildren_DOM] : this._dom;
+    }
+
+    /** @inheritdoc */
+    public override get Text(): NullableString {
+        return this.ChildrenContentDOM.textContent;
+    }
+    /** @inheritdoc */
+    public override set Text(value: NullableString) {
+        this.text(value);
+    }
 
     /**
      * By default, the overridden implementation of `text()` here prevents blindly 'destroying' the
@@ -2011,7 +2141,7 @@ export abstract class AElementComponentWithChildren<T extends HTMLElementWithChi
      */
     public override text(text: NullableString): this {
         this.clear();
-        this._dom.textContent = text;
+        this.ChildrenContentDOM.textContent = text;
         return this;
     }
 
@@ -2077,7 +2207,7 @@ export abstract class AElementComponentWithChildren<T extends HTMLElementWithChi
         phrase.length === 0 // eslint-disable-line @typescript-eslint/no-unused-expressions
             ? undefined
             : phrase.length === 1 && typeof phrase[0] === "string"
-                ? this._dom.textContent = phrase[0]
+                ? this.ChildrenContentDOM.textContent = phrase[0]
                 : this.append(...phrase.map(e => <Child><unknown>(typeof e === "string" ? new Text(e) : e)));
         return this;
     }
@@ -2108,7 +2238,7 @@ export abstract class AElementComponentWithChildren<T extends HTMLElementWithChi
      * @see {@link dispose()}
      */
     protected clearOwner(): void {
-        this._dom.replaceChildren();
+        this.ChildrenContentDOM.replaceChildren();
     }
 
     /**
@@ -2122,6 +2252,7 @@ export abstract class AElementComponentWithChildren<T extends HTMLElementWithChi
      */
     public override dispose(): void {
         this.clear();
+        this.#detachChildrenViewport?.();
         super.dispose();
     }
 }
